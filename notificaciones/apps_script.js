@@ -1,0 +1,295 @@
+// ============================================================
+//  Apps Script — Notificaciones por correo (Turnos Templo Alabanza)
+//
+//  Es un proyecto NUEVO y separado del Apps Script viejo de la hoja.
+//  Supabase le manda los avisos agrupados por persona y este script
+//  envía un correo a cada una, desde tu Gmail.
+//
+//  INSTALACIÓN (una sola vez):
+//   1. Entra a https://script.google.com → Nuevo proyecto.
+//      Ponle de nombre "Turnos · Notificaciones".
+//   2. Borra lo que trae y pega TODO este archivo. Guarda.
+//   3. Arriba elige la función "generarSecreto" → Ejecutar.
+//      Acepta los permisos que pide. En "Registro de ejecución" verás
+//      el SECRETO: cópialo.
+//   4. Elige la función "probar" → Ejecutar. Te llegan dos correos de
+//      ejemplo (uno de colaborador y uno de admin).
+//   5. Implementar → Nueva implementación → tipo "Aplicación web".
+//      Ejecutar como: Yo · Quién tiene acceso: Cualquier persona.
+//      Copia la URL que termina en /exec.
+//   6. En Supabase → SQL Editor corre:
+//        update privado.notif_config
+//           set webhook_url = 'URL_/exec', secreto = 'SECRETO'
+//         where id = 1;
+//
+//  Los avisos de admin llegan a la cuenta dueña de este script.
+//  Para agregar más correos de admin: Configuración del proyecto →
+//  Propiedades del script → ADMIN_EMAILS = "a@x.com,b@y.com"
+// ============================================================
+
+var REMITENTE = 'Turnos · Templo Alabanza';
+var APP_URL_DEFAULT = 'https://temploalabanzapana.vercel.app/';
+
+function doPost(e) {
+  var data;
+  try {
+    data = JSON.parse(e.postData.contents);
+  } catch (err) {
+    return json_({ error: 'json inválido' });
+  }
+  var secreto = PropertiesService.getScriptProperties().getProperty('SECRETO');
+  if (!secreto || data.secreto !== secreto) {
+    return json_({ error: 'no autorizado' });
+  }
+  var app = data.app || APP_URL_DEFAULT;
+  var enviados = 0, errores = [];
+  (data.mensajes || []).forEach(function (m) {
+    try {
+      if (enviarMensaje_(m, app)) enviados++;
+    } catch (err) {
+      errores.push(String(err));
+      console.error(err);
+    }
+  });
+  return json_({ ok: true, enviados: enviados, errores: errores });
+}
+
+// Crea (o muestra) el secreto que comparte con Supabase.
+function generarSecreto() {
+  var props = PropertiesService.getScriptProperties();
+  var s = props.getProperty('SECRETO');
+  if (!s) {
+    s = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+    props.setProperty('SECRETO', s);
+  }
+  // Forzar el permiso de correo en la primera ejecución
+  MailApp.getRemainingDailyQuota();
+  Logger.log('SECRETO: ' + s);
+  Logger.log('Correos que aún puedes enviar hoy: ' + MailApp.getRemainingDailyQuota());
+}
+
+// Envía dos correos de ejemplo a la cuenta dueña del script.
+function probar() {
+  var yo = Session.getEffectiveUser().getEmail();
+  var hoy = new Date();
+  var dom = new Date(hoy.getTime() + ((7 - hoy.getDay()) % 7 || 7) * 864e5);
+  var f = Utilities.formatDate(dom, 'America/Guatemala', 'yyyy-MM-dd');
+  enviarMensaje_({
+    para: yo, nombre: 'Prueba',
+    items: [
+      { tipo: 'turno_asignado', turno_id: 1, fecha: f, turno: 'AM', rol: 'Guitarra' },
+      { tipo: 'turno_cambiado', turno_id: 2, fecha: f, turno: 'PM', rol: 'Voz de apoyo',
+        antes: { fecha: f, turno: 'AM', rol: 'Voz de apoyo' } },
+      { tipo: 'ausencia_resuelta', fecha: f, turno: 'Ambos', estado: 'Aprobada', motivo: 'Viaje' },
+      { tipo: 'recordatorio', fecha: f, turnos: [{ turno: 'AM', rol: 'Guitarra',
+        equipo: ['Persona 1 — Voz lead', 'Persona 2 — Bajo'] }] }
+    ]
+  }, APP_URL_DEFAULT);
+  enviarMensaje_({
+    para: 'admin', nombre: 'Administrador',
+    items: [{ tipo: 'ausencia_solicitada', nombre: 'Persona de prueba', fecha: f, turno: 'AM', motivo: 'Prueba' }]
+  }, APP_URL_DEFAULT);
+  Logger.log('Listo: revisa tu correo (' + yo + ').');
+}
+
+// ------------------------------------------------------------
+//  Armado del correo
+// ------------------------------------------------------------
+function enviarMensaje_(m, app) {
+  var esAdmin = m.para === 'admin';
+  var para = esAdmin ? adminEmails_() : m.para;
+  if (!para) return false;
+
+  var items = consolidar_(m.items || []);
+  if (!items.length) return false;
+
+  var c = esAdmin ? correoAdmin_(items, app) : correoPersona_(m.nombre, items, app);
+  MailApp.sendEmail({ to: para, subject: c.asunto, htmlBody: c.html, body: c.texto, name: REMITENTE });
+  return true;
+}
+
+function adminEmails_() {
+  var extra = PropertiesService.getScriptProperties().getProperty('ADMIN_EMAILS');
+  return extra || Session.getEffectiveUser().getEmail();
+}
+
+// Junta varios cambios del mismo turno: asignar y luego quitar = nada, etc.
+function consolidar_(items) {
+  var porTurno = {}, orden = [], otros = [];
+  items.forEach(function (it) {
+    if (String(it.tipo).indexOf('turno_') !== 0) { otros.push(it); return; }
+    var k = String(it.turno_id);
+    if (!(k in porTurno)) { orden.push(k); porTurno[k] = it; return; }
+    var prev = porTurno[k];
+    if (!prev) { porTurno[k] = it; return; }
+    if (prev.tipo === 'turno_asignado' && it.tipo === 'turno_quitado') { porTurno[k] = null; return; }
+    if (prev.tipo === 'turno_asignado' && it.tipo === 'turno_cambiado') {
+      it.tipo = 'turno_asignado'; delete it.antes; porTurno[k] = it; return;
+    }
+    if (prev.tipo === 'turno_quitado' && it.tipo === 'turno_asignado') {
+      porTurno[k] = mismo_(prev, it) ? null : conAntes_(it, prev); return;
+    }
+    if (prev.tipo === 'turno_cambiado' && it.tipo === 'turno_cambiado') {
+      porTurno[k] = mismo_(prev.antes, it) ? null : conAntes_(it, prev.antes); return;
+    }
+    porTurno[k] = it;
+  });
+  var turnos = orden.map(function (k) { return porTurno[k]; }).filter(Boolean);
+  turnos.sort(function (a, b) { return (a.fecha + a.turno).localeCompare(b.fecha + b.turno); });
+  return turnos.concat(otros);
+}
+function mismo_(a, b) { return a && b && a.fecha === b.fecha && a.turno === b.turno && a.rol === b.rol; }
+function conAntes_(it, antes) {
+  return { tipo: 'turno_cambiado', turno_id: it.turno_id, fecha: it.fecha, turno: it.turno, rol: it.rol,
+           antes: { fecha: antes.fecha, turno: antes.turno, rol: antes.rol } };
+}
+
+function correoPersona_(nombre, items, app) {
+  var de = function (t) { return items.filter(function (i) { return i.tipo === t; }); };
+  var asig = de('turno_asignado'), camb = de('turno_cambiado'), quit = de('turno_quitado');
+  var rec = de('recordatorio'), recib = de('ausencia_recibida'), resu = de('ausencia_resuelta');
+  var primerNombre = String(nombre || '').split(' ')[0];
+  var bloques = [], texto = [];
+
+  rec.forEach(function (r) {
+    var filas = (r.turnos || []).map(function (t) {
+      var eq = (t.equipo || []).length ? '<div style="color:#52525B;font-size:13px;margin-top:4px">Con: ' +
+        t.equipo.map(esc_).join(' · ') + '</div>' : '';
+      return fila_(chip_(t.turno) + ' <b>' + esc_(t.rol || 'Por definir') + '</b>' + eq, enlace_(app, r.fecha, t.turno));
+    }).join('');
+    bloques.push(seccion_('Este domingo sirves', fechaLarga_(r.fecha), filas));
+    texto.push('Recordatorio: el ' + fechaLarga_(r.fecha) + ' sirves en ' +
+      (r.turnos || []).map(function (t) { return t.turno + ' (' + (t.rol || '') + ')'; }).join(' y ') + '.');
+  });
+  if (asig.length) {
+    bloques.push(seccion_(asig.length === 1 ? 'Nuevo turno' : 'Nuevos turnos', '', asig.map(function (t) {
+      return fila_(chip_(t.turno) + ' <b>' + esc_(fechaLarga_(t.fecha)) + '</b><div style="color:#52525B;font-size:13px">' +
+        esc_(t.rol || 'Rol por definir') + (t.notas ? ' · ' + esc_(t.notas) : '') + '</div>', enlace_(app, t.fecha, t.turno));
+    }).join('')));
+    asig.forEach(function (t) { texto.push('Nuevo turno: ' + fechaLarga_(t.fecha) + ' ' + t.turno + ' — ' + (t.rol || '')); });
+  }
+  if (camb.length) {
+    bloques.push(seccion_('Cambios en tus turnos', '', camb.map(function (t) {
+      var a = t.antes || {};
+      return fila_(chip_(t.turno) + ' <b>' + esc_(fechaLarga_(t.fecha)) + '</b> · ' + esc_(t.rol || '') +
+        '<div style="color:#A1A1AA;font-size:13px;text-decoration:line-through">Antes: ' +
+        esc_(fechaLarga_(a.fecha)) + ' ' + esc_(a.turno || '') + ' · ' + esc_(a.rol || '') + '</div>', enlace_(app, t.fecha, t.turno));
+    }).join('')));
+    camb.forEach(function (t) { texto.push('Turno cambiado: ahora ' + fechaLarga_(t.fecha) + ' ' + t.turno + ' — ' + (t.rol || '')); });
+  }
+  if (quit.length) {
+    bloques.push(seccion_('Ya no estás en', '', quit.map(function (t) {
+      return fila_(chip_(t.turno, true) + ' <span style="color:#52525B">' + esc_(fechaLarga_(t.fecha)) + ' · ' + esc_(t.rol || '') + '</span>');
+    }).join('')));
+    quit.forEach(function (t) { texto.push('Ya no estás en: ' + fechaLarga_(t.fecha) + ' ' + t.turno); });
+  }
+  resu.forEach(function (a) {
+    var ok = a.estado === 'Aprobada';
+    bloques.push(seccion_(ok ? 'Ausencia aprobada ✅' : 'Ausencia no aprobada', '',
+      fila_('<b>' + esc_(fechaLarga_(a.fecha)) + '</b> · ' + esc_(turnoTexto_(a.turno)) +
+        (ok ? '' : '<div style="color:#52525B;font-size:13px">Habla con el líder para coordinar.</div>'))));
+    texto.push('Tu ausencia del ' + fechaLarga_(a.fecha) + ' fue ' + (ok ? 'aprobada' : 'rechazada') + '.');
+  });
+  recib.forEach(function (a) {
+    bloques.push(seccion_('Recibimos tu solicitud de ausencia', '',
+      fila_('<b>' + esc_(fechaLarga_(a.fecha)) + '</b> · ' + esc_(turnoTexto_(a.turno)) +
+        '<div style="color:#52525B;font-size:13px">Queda pendiente de aprobación. Te avisaremos.</div>')));
+    texto.push('Recibimos tu solicitud de ausencia para el ' + fechaLarga_(a.fecha) + '. Queda pendiente.');
+  });
+
+  var asunto;
+  var tipos = items.map(function (i) { return i.tipo; }).filter(function (v, i, a) { return a.indexOf(v) === i; });
+  if (tipos.length === 1 && rec.length) asunto = 'Recordatorio: sirves este domingo ' + fechaCorta_(rec[0].fecha);
+  else if (tipos.length === 1 && resu.length === 1) asunto = 'Tu ausencia del ' + fechaCorta_(resu[0].fecha) + ' fue ' + (resu[0].estado === 'Aprobada' ? 'aprobada' : 'rechazada');
+  else if (tipos.length === 1 && recib.length) asunto = 'Recibimos tu solicitud de ausencia';
+  else if (tipos.length === 1 && asig.length) asunto = asig.length === 1 ? 'Nuevo turno: ' + fechaCorta_(asig[0].fecha) + ' ' + asig[0].turno : 'Tienes ' + asig.length + ' turnos nuevos';
+  else asunto = 'Novedades en tus turnos';
+
+  return {
+    asunto: asunto,
+    html: plantilla_('Hola' + (primerNombre ? ', ' + esc_(primerNombre) : '') + ' 👋', bloques.join(''), app),
+    texto: 'Hola ' + primerNombre + ',\n\n' + texto.join('\n') + '\n\nVer en la app: ' + app
+  };
+}
+
+function correoAdmin_(items, app) {
+  var sol = items.filter(function (i) { return i.tipo === 'ausencia_solicitada'; });
+  var filas = sol.map(function (a) {
+    return fila_('<b>' + esc_(a.nombre || 'Alguien') + '</b> · ' + esc_(fechaLarga_(a.fecha)) + ' · ' + esc_(turnoTexto_(a.turno)) +
+      '<div style="color:#52525B;font-size:13px">Motivo: ' + esc_(a.motivo || 'No especificado') + '</div>');
+  }).join('');
+  return {
+    asunto: sol.length === 1 ? 'Nueva ausencia: ' + (sol[0].nombre || '') + ' — ' + fechaCorta_(sol[0].fecha)
+                             : sol.length + ' nuevas solicitudes de ausencia',
+    html: plantilla_('Solicitudes de ausencia', seccion_('Pendientes de aprobar', 'Apruébalas o recházalas en Ausencias → Admin.', filas), app),
+    texto: sol.map(function (a) {
+      return (a.nombre || '') + ' — ' + fechaLarga_(a.fecha) + ' ' + turnoTexto_(a.turno) + ' — ' + (a.motivo || '');
+    }).join('\n') + '\n\nAbrir la app: ' + app
+  };
+}
+
+// ------------------------------------------------------------
+//  Piezas HTML (estilos en línea para que se vean en Gmail)
+// ------------------------------------------------------------
+function plantilla_(titulo, cuerpo, app) {
+  return '<div style="background:#F4F4F5;padding:24px 12px;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#18181B">' +
+    '<div style="max-width:520px;margin:0 auto;background:#FFFFFF;border-radius:20px;overflow:hidden;box-shadow:0 10px 30px -12px rgba(0,0,0,.18)">' +
+      '<div style="background:#059669;background-image:linear-gradient(135deg,#34D399 0%,#059669 45%,#4F46E5 100%);padding:28px 24px;color:#FFFFFF">' +
+        '<div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase;opacity:.85">Templo Alabanza · Panajachel</div>' +
+        '<div style="font-size:22px;font-weight:700;margin-top:6px">' + titulo + '</div>' +
+      '</div>' +
+      '<div style="padding:8px 24px 24px">' + cuerpo +
+        '<div style="text-align:center;margin-top:24px">' +
+          '<a href="' + esc_(app) + '" style="display:inline-block;background:#059669;background-image:linear-gradient(180deg,#34D399,#059669);color:#FFFFFF;text-decoration:none;font-weight:600;padding:12px 22px;border-radius:12px">Abrir la app de turnos</a>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div style="text-align:center;color:#A1A1AA;font-size:12px;margin-top:14px">Aviso automático del equipo de alabanza.</div>' +
+  '</div>';
+}
+function seccion_(titulo, sub, filas) {
+  return '<div style="margin-top:20px"><div style="font-size:15px;font-weight:700">' + esc_(titulo) + '</div>' +
+    (sub ? '<div style="color:#71717A;font-size:13px;margin-top:2px">' + esc_(sub) + '</div>' : '') +
+    '<div style="margin-top:10px">' + filas + '</div></div>';
+}
+function fila_(html, link) {
+  var ver = link ? '<a href="' + esc_(link) + '" style="float:right;color:#059669;font-size:13px;font-weight:600;text-decoration:none">Ver ›</a>' : '';
+  return '<div style="border:1px solid #E4E4E7;border-radius:14px;padding:12px 14px;margin-bottom:8px">' + ver + html + '</div>';
+}
+function chip_(turno, apagado) {
+  var am = String(turno).toUpperCase() === 'AM';
+  var bg = apagado ? '#F4F4F5' : (am ? '#FEF3C7' : '#E0E7FF');
+  var fg = apagado ? '#71717A' : (am ? '#B45309' : '#4338CA');
+  return '<span style="display:inline-block;background:' + bg + ';color:' + fg + ';font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px">' + esc_(turno || '') + '</span>';
+}
+function enlace_(app, fecha, turno) {
+  return app + (app.indexOf('?') < 0 ? '?' : '&') + 'fecha=' + encodeURIComponent(fecha) + '&turno=' + encodeURIComponent(turno);
+}
+
+// ------------------------------------------------------------
+//  Utilidades
+// ------------------------------------------------------------
+var MESES_ = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+var DIAS_ = ['domingo','lunes','martes','miércoles','jueves','viernes','sábado'];
+function partes_(f) {
+  var p = String(f || '').split('-').map(Number);
+  if (p.length < 3 || !p[0]) return null;
+  return { d: new Date(Date.UTC(p[0], p[1] - 1, p[2], 12)), dia: p[2], mes: p[1] - 1 };
+}
+function fechaLarga_(f) {
+  var p = partes_(f);
+  if (!p) return String(f || '');
+  return DIAS_[p.d.getUTCDay()] + ' ' + p.dia + ' de ' + MESES_[p.mes];
+}
+function fechaCorta_(f) {
+  var p = partes_(f);
+  return p ? p.dia + ' de ' + MESES_[p.mes].slice(0, 3) : String(f || '');
+}
+function turnoTexto_(t) { return t === 'Ambos' ? 'AM y PM' : (t || ''); }
+function esc_(s) {
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function json_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}

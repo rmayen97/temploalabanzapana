@@ -2399,25 +2399,7 @@ async function submitAbsence() {
       }),
     });
 
-    const colab = getCollab(collabId);
-    const nombre = colab ? colab.name : collabId;
-    const solicitante = getCollab(state.myVolunteerId);
-    const solicitanteEmail = solicitante && solicitante.email ? solicitante.email : '';
-    const absData = JSON.stringify({
-      action: 'addAusencia',
-      colaboradorId: collabId,
-      nombre: nombre,
-      fecha: date,
-      turno: turno,
-      motivo: motivo,
-      solicitanteEmail: solicitanteEmail,
-    });
-    fetch('https://script.google.com/macros/s/AKfycbxzzOKThOVGUt93-fCrFJPLi29ojo-dnRiKDYEK7l__2kZxZbIMOlEAEyR2G9UwAYNJ/exec', {
-      method: 'POST',
-      mode: 'no-cors',
-      headers: { 'Content-Type': 'text/plain' },
-      body: absData,
-    }).catch(e => console.log('Apps Script no disponible:', e));
+    // El correo al admin lo manda Supabase (supabase/paso3_notificaciones.sql)
 
     state.ausencias.push({
       id: String(result.id), date, collabId, turno, motivo, estado: 'Pendiente',
