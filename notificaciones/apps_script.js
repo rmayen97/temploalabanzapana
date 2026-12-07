@@ -229,17 +229,51 @@ function correoPersona_(nombre, items, app) {
 
 function correoAdmin_(items, app) {
   var sol = items.filter(function (i) { return i.tipo === 'ausencia_solicitada'; });
-  var filas = sol.map(function (a) {
-    return fila_('<b>' + esc_(a.nombre || 'Alguien') + '</b> · ' + esc_(fechaLarga_(a.fecha)) + ' · ' + esc_(turnoTexto_(a.turno)) +
-      '<div style="color:#52525B;font-size:13px">Motivo: ' + esc_(a.motivo || 'No especificado') + '</div>');
-  }).join('');
+  var cal = items.filter(function (i) { return i.tipo === 'calendario_por_acabar'; }).pop();
+  var bloques = [], texto = [];
+
+  if (cal) {
+    var vacio = !cal.ultima_fecha;
+    var dias = Number(cal.dias_restantes);
+    var cuando = vacio ? 'No hay turnos programados a futuro.'
+      : dias < 0 ? 'El último domingo programado ya pasó: ' + fechaLarga_(cal.ultima_fecha) + '.'
+      : 'El último domingo con turnos es el ' + fechaLarga_(cal.ultima_fecha) +
+        (dias === 0 ? ' (hoy).' : ' (en ' + dias + (dias === 1 ? ' día).' : ' días).'));
+    var quedan = Number(cal.domingos_restantes || 0);
+    bloques.push(seccion_('El calendario se está acabando', '',
+      fila_('<div style="font-size:15px"><b>' + esc_(cuando) + '</b></div>' +
+        '<div style="color:#52525B;font-size:13px;margin-top:4px">' +
+        (quedan ? 'Quedan ' + quedan + (quedan === 1 ? ' domingo programado.' : ' domingos programados.') : 'No quedan domingos programados.') +
+        ' Carga el siguiente calendario para que el equipo reciba sus turnos.</div>') +
+      '<div style="color:#71717A;font-size:12.5px;margin-top:6px">Al cargarlo, cada persona recibe un solo correo con sus turnos nuevos. ' +
+      'Si prefieres que no, pausa los avisos en Admin antes de cargar.</div>'));
+    texto.push('Calendario por acabar: ' + cuando + ' Quedan ' + quedan + ' domingos programados.');
+  }
+
+  if (sol.length) {
+    bloques.push(seccion_('Ausencias pendientes de aprobar', 'Apruébalas o recházalas en Ausencias → Admin.', sol.map(function (a) {
+      return fila_('<b>' + esc_(a.nombre || 'Alguien') + '</b> · ' + esc_(fechaLarga_(a.fecha)) + ' · ' + esc_(turnoTexto_(a.turno)) +
+        '<div style="color:#52525B;font-size:13px">Motivo: ' + esc_(a.motivo || 'No especificado') + '</div>');
+    }).join('')));
+    sol.forEach(function (a) {
+      texto.push((a.nombre || '') + ' — ' + fechaLarga_(a.fecha) + ' ' + turnoTexto_(a.turno) + ' — ' + (a.motivo || ''));
+    });
+  }
+
+  var asunto;
+  if (cal && !sol.length) {
+    asunto = cal.ultima_fecha ? '📅 El calendario de turnos termina el ' + fechaCorta_(cal.ultima_fecha) + ' — carga el siguiente'
+                              : '📅 No hay turnos programados — carga el calendario';
+  } else if (!cal) {
+    asunto = sol.length === 1 ? 'Nueva ausencia: ' + (sol[0].nombre || '') + ' — ' + fechaCorta_(sol[0].fecha)
+                              : sol.length + ' nuevas solicitudes de ausencia';
+  } else {
+    asunto = 'Avisos de administración: calendario y ausencias';
+  }
   return {
-    asunto: sol.length === 1 ? 'Nueva ausencia: ' + (sol[0].nombre || '') + ' — ' + fechaCorta_(sol[0].fecha)
-                             : sol.length + ' nuevas solicitudes de ausencia',
-    html: plantilla_('Solicitudes de ausencia', seccion_('Pendientes de aprobar', 'Apruébalas o recházalas en Ausencias → Admin.', filas), app),
-    texto: sol.map(function (a) {
-      return (a.nombre || '') + ' — ' + fechaLarga_(a.fecha) + ' ' + turnoTexto_(a.turno) + ' — ' + (a.motivo || '');
-    }).join('\n') + '\n\nAbrir la app: ' + app
+    asunto: asunto,
+    html: plantilla_(cal && !sol.length ? 'Hora de cargar turnos 📅' : 'Avisos de administración', bloques.join(''), app),
+    texto: texto.join('\n') + '\n\nAbrir la app: ' + app
   };
 }
 
