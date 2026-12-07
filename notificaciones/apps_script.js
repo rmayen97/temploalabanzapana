@@ -89,6 +89,10 @@ function probar() {
     para: 'admin', nombre: 'Administrador',
     items: [{ tipo: 'ausencia_solicitada', nombre: 'Persona de prueba', fecha: f, turno: 'AM', motivo: 'Prueba' }]
   }, APP_URL_DEFAULT);
+  enviarMensaje_({
+    para: yo, nombre: 'Prueba',
+    items: [{ tipo: 'bienvenida', proximos: [{ fecha: f, turno: 'AM', rol: 'Guitarra' }] }]
+  }, APP_URL_DEFAULT);
   Logger.log('Listo: revisa tu correo (' + yo + ').');
 }
 
@@ -100,8 +104,17 @@ function enviarMensaje_(m, app) {
   var para = esAdmin ? adminEmails_() : m.para;
   if (!para) return false;
 
-  var items = consolidar_(m.items || []);
-  if (!items.length) return false;
+  var todos = m.items || [];
+  var bienv = todos.filter(function (i) { return i.tipo === 'bienvenida'; });
+  var resto = todos.filter(function (i) { return i.tipo !== 'bienvenida'; });
+  if (bienv.length && !esAdmin) {
+    var b = correoBienvenida_(m.nombre, bienv[bienv.length - 1], app);
+    MailApp.sendEmail({ to: para, subject: b.asunto, htmlBody: b.html, body: b.texto, name: REMITENTE });
+    if (!resto.length) return true;
+  }
+
+  var items = consolidar_(resto);
+  if (!items.length) return bienv.length > 0;
 
   var c = esAdmin ? correoAdmin_(items, app) : correoPersona_(m.nombre, items, app);
   MailApp.sendEmail({ to: para, subject: c.asunto, htmlBody: c.html, body: c.texto, name: REMITENTE });
@@ -155,11 +168,13 @@ function correoPersona_(nombre, items, app) {
     var filas = (r.turnos || []).map(function (t) {
       var eq = (t.equipo || []).length ? '<div style="color:#52525B;font-size:13px;margin-top:4px">Con: ' +
         t.equipo.map(esc_).join(' · ') + '</div>' : '';
-      return fila_(chip_(t.turno) + ' <b>' + esc_(t.rol || 'Por definir') + '</b>' + eq, enlace_(app, r.fecha, t.turno));
+      return fila_('<div style="font-size:16px;font-weight:700">' + esc_(turnoNombre_(t.turno)) + '</div>' +
+        '<div style="margin-top:2px">' + chip_(t.turno) + ' ' + esc_(t.rol || 'Rol por definir') + '</div>' + eq,
+        enlace_(app, r.fecha, t.turno));
     }).join('');
-    bloques.push(seccion_('Este domingo sirves', fechaLarga_(r.fecha), filas));
+    bloques.push(seccion_('Este domingo sirves en ' + turnosTexto_(r.turnos), fechaLarga_(r.fecha), filas));
     texto.push('Recordatorio: el ' + fechaLarga_(r.fecha) + ' sirves en ' +
-      (r.turnos || []).map(function (t) { return t.turno + ' (' + (t.rol || '') + ')'; }).join(' y ') + '.');
+      (r.turnos || []).map(function (t) { return turnoNombre_(t.turno) + ' (' + (t.rol || '') + ')'; }).join(' y ') + '.');
   });
   if (asig.length) {
     bloques.push(seccion_(asig.length === 1 ? 'Nuevo turno' : 'Nuevos turnos', '', asig.map(function (t) {
@@ -199,7 +214,7 @@ function correoPersona_(nombre, items, app) {
 
   var asunto;
   var tipos = items.map(function (i) { return i.tipo; }).filter(function (v, i, a) { return a.indexOf(v) === i; });
-  if (tipos.length === 1 && rec.length) asunto = 'Recordatorio: sirves este domingo ' + fechaCorta_(rec[0].fecha);
+  if (tipos.length === 1 && rec.length) asunto = '⏰ ' + turnosTexto_(rec[0].turnos) + ' · este domingo ' + fechaCorta_(rec[0].fecha) + rolAsunto_(rec[0].turnos);
   else if (tipos.length === 1 && resu.length === 1) asunto = 'Tu ausencia del ' + fechaCorta_(resu[0].fecha) + ' fue ' + (resu[0].estado === 'Aprobada' ? 'aprobada' : 'rechazada');
   else if (tipos.length === 1 && recib.length) asunto = 'Recibimos tu solicitud de ausencia';
   else if (tipos.length === 1 && asig.length) asunto = asig.length === 1 ? 'Nuevo turno: ' + fechaCorta_(asig[0].fecha) + ' ' + asig[0].turno : 'Tienes ' + asig.length + ' turnos nuevos';
@@ -225,6 +240,46 @@ function correoAdmin_(items, app) {
     texto: sol.map(function (a) {
       return (a.nombre || '') + ' — ' + fechaLarga_(a.fecha) + ' ' + turnoTexto_(a.turno) + ' — ' + (a.motivo || '');
     }).join('\n') + '\n\nAbrir la app: ' + app
+  };
+}
+
+function correoBienvenida_(nombre, b, app) {
+  var primerNombre = String(nombre || '').split(' ')[0];
+  var tipos = [
+    ['📅', 'Turno nuevo o cambio', 'Cuando te asignen, te cambien o te quiten de un turno. Si hay varios cambios seguidos, te llega un solo resumen.'],
+    ['⏰', 'Recordatorio "Turno AM" o "Turno PM"', 'Cada jueves por la tarde, si sirves ese domingo: tu turno, tu rol y con quién sirves.'],
+    ['🙋', 'Tus ausencias', 'Confirmación cuando pidas una ausencia en la app, y otro correo cuando sea aprobada o no.']
+  ];
+  var lista = tipos.map(function (t) {
+    return '<tr><td style="width:40px;vertical-align:top;padding:10px 0;font-size:22px">' + t[0] + '</td>' +
+      '<td style="padding:10px 0;border-bottom:1px solid #F4F4F5"><div style="font-weight:700;font-size:14px">' + esc_(t[1]) + '</div>' +
+      '<div style="color:#52525B;font-size:13px;margin-top:2px">' + esc_(t[2]) + '</div></td></tr>';
+  }).join('');
+  var prox = (b.proximos || []);
+  var proxHtml = prox.length ? seccion_('Tus próximos turnos', '', prox.map(function (t) {
+    return fila_(chip_(t.turno) + ' <b>' + esc_(fechaLarga_(t.fecha)) + '</b><div style="color:#52525B;font-size:13px">' +
+      esc_(t.rol || 'Rol por definir') + '</div>', enlace_(app, t.fecha, t.turno));
+  }).join('')) : '';
+  var cuerpo =
+    '<p style="font-size:15px;line-height:1.55;margin:18px 0 0">Desde ahora la app de turnos del equipo de alabanza te va a avisar <b>por correo</b> de todo lo que tenga que ver con tus turnos. Así no se te pasa nada y no hace falta estar revisando la app a cada rato.</p>' +
+    seccion_('¿Qué correos vas a recibir?', '', '<table style="width:100%;border-collapse:collapse">' + lista + '</table>') +
+    proxHtml +
+    seccion_('Para que todo funcione bien', '',
+      '<ul style="margin:0;padding-left:18px;color:#3F3F46;font-size:13.5px;line-height:1.7">' +
+      '<li>Guarda este correo en tus contactos para que los avisos no se vayan a spam.</li>' +
+      '<li>Si no puedes servir algún domingo, pide tu ausencia en la app (pestaña <b>Ausencias</b>) con tiempo.</li>' +
+      '<li>Desde cada aviso puedes tocar <b>Ver ›</b> para abrir ese servicio en la app.</li>' +
+      '</ul>') +
+    '<p style="font-size:14px;color:#52525B;margin:20px 0 0">Gracias por servir con tu tiempo y tus dones. 🙌</p>';
+  return {
+    asunto: 'Te damos la bienvenida a Turnos · Templo Alabanza 🎶',
+    html: plantilla_('¡Hola' + (primerNombre ? ', ' + esc_(primerNombre) : '') + '! 🎶', cuerpo, app),
+    texto: 'Hola ' + primerNombre + ',\n\nDesde ahora la app de turnos te avisará por correo:\n' +
+      '- Cuando te asignen, cambien o quiten de un turno (en un solo resumen).\n' +
+      '- Cada jueves, un recordatorio "Turno AM" o "Turno PM" si sirves ese domingo.\n' +
+      '- Confirmación y respuesta de tus solicitudes de ausencia.\n\n' +
+      (prox.length ? 'Tus próximos turnos:\n' + prox.map(function (t) { return '- ' + fechaLarga_(t.fecha) + ' ' + turnoNombre_(t.turno) + ' — ' + (t.rol || ''); }).join('\n') + '\n\n' : '') +
+      'Guarda este correo en tus contactos para que no se vaya a spam.\n\nAbrir la app: ' + app
   };
 }
 
@@ -284,6 +339,17 @@ function fechaLarga_(f) {
 function fechaCorta_(f) {
   var p = partes_(f);
   return p ? p.dia + ' de ' + MESES_[p.mes].slice(0, 3) : String(f || '');
+}
+function turnoNombre_(t) {
+  var u = String(t || '').toUpperCase();
+  return u === 'AM' ? 'Turno AM' : u === 'PM' ? 'Turno PM' : 'Turno ' + (t || '');
+}
+function turnosTexto_(turnos) {
+  var ts = (turnos || []).map(function (t) { return String(t.turno).toUpperCase(); });
+  return ts.length > 1 ? 'Turnos ' + ts.join(' y ') : turnoNombre_(ts[0]);
+}
+function rolAsunto_(turnos) {
+  return (turnos || []).length === 1 && turnos[0].rol ? ' · ' + turnos[0].rol : '';
 }
 function turnoTexto_(t) { return t === 'Ambos' ? 'AM y PM' : (t || ''); }
 function esc_(s) {
