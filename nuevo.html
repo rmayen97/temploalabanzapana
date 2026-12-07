@@ -636,6 +636,19 @@
 
   /* ADMIN PROFILES */
   .admin-profile-lock { max-width: 420px; margin: 0 auto; padding: 1.5rem 0; }
+  .notif-card { display:flex; align-items:center; gap:14px; flex-wrap:wrap; padding:14px 16px; border:1px solid var(--border); border-radius:14px; background:white; margin-bottom:18px; }
+  .notif-card.paused { background:#FFFBEB; border-color:#FCD34D; }
+  .notif-card .notif-ico { font-size:22px; line-height:1; }
+  .notif-card .notif-txt { flex:1; min-width:200px; }
+  .notif-card .notif-title { font-weight:700; font-size:14px; }
+  .notif-card .notif-sub { color:var(--ink-muted); font-size:12.5px; margin-top:2px; }
+  .notif-card .notif-actions { display:flex; gap:8px; flex-wrap:wrap; }
+  .notif-btn { border:1px solid var(--border); background:white; border-radius:10px; padding:8px 12px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; color:inherit; }
+  .notif-btn.primary { background:#059669; border-color:#059669; color:white; }
+  .notif-btn:disabled { opacity:.5; cursor:default; }
+  .notif-pill { position:fixed; top:68px; left:50%; transform:translateX(-50%); z-index:150; white-space:nowrap; background:#F59E0B; color:white; border:none; border-radius:999px; padding:8px 14px; font-size:12.5px; font-weight:700; cursor:pointer; box-shadow:0 8px 20px -8px rgba(180,83,9,.6); font-family:inherit; display:none; }
+  .notif-pill.show { display:block; }
+  body:has(#view-admin.active) .notif-pill { display:none; }
   .admin-profile-lock .section-title { text-align: center; margin-bottom: 8px; }
   .admin-profile-row { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; margin-bottom: 8px; background: white; flex-wrap: wrap; }
   .admin-profile-avatar { width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: white; font-weight: 600; font-size: 14px; flex-shrink: 0; }
@@ -939,6 +952,7 @@
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
   Cambiar
 </button>
+<button class="notif-pill" id="notif-pill" onclick="switchView('admin')" title="Ir a Admin para reanudar">🔕 Avisos por correo en pausa · Reanudar</button>
 <button class="admin-badge" id="admin-badge" style="display: none;" onclick="logoutAdmin()" title="Cerrar sesión de administrador">
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
   Admin
@@ -1117,6 +1131,7 @@
       <div class="form-msg" id="admin-profiles-msg"></div>
     </div>
     <div id="admin-profiles-content" style="display:none;">
+      <div id="notif-card" class="notif-card"></div>
       <div class="section-title">Colaboradores y registro <span style="font-weight:400;color:var(--ink-muted);font-size:12px;">— email + fecha de nacimiento</span></div>
       <div id="admin-profiles-list"></div>
     </div>
@@ -1339,6 +1354,7 @@ function clearAdminSession() {
   sessionStorage.removeItem('adminAuth');
   sessionStorage.removeItem('adminPass');
   updateAdminBadge();
+  if (typeof renderNotif === 'function') renderNotif();
 }
 
 async function adminRpc(fn, args = {}) {
@@ -1557,6 +1573,7 @@ async function init() {
   render();
   checkUrlParams();
   checkVolunteerModal();
+  if (state.isAdmin) loadNotifEstado();
 }
 
 // ============================================================
@@ -1639,6 +1656,7 @@ function logoutAdmin() {
   sessionStorage.removeItem('adminAuth');
   sessionStorage.removeItem('adminPass');
   updateAdminBadge();
+  renderNotif();
 }
 
 function checkVolunteerModal() {
@@ -1980,8 +1998,78 @@ async function renderAdmin() {
   }
   lock.style.display = 'none';
   content.style.display = 'block';
+  loadNotifEstado();
   try { await loadAdminProfiles(); } catch (e) { console.error('Error cargando perfiles:', e); if (!state.isAdmin) { renderAdmin(); return; } }
   renderAdminProfiles();
+}
+
+// ---------- Pausa de avisos por correo (supabase/paso4_pausa_notificaciones.sql) ----------
+let notifEstado = null;
+
+async function loadNotifEstado() {
+  if (!state.isAdmin) { notifEstado = null; renderNotif(); return; }
+  if (IS_DEMO) { notifEstado = notifEstado || { activo: true, retenidos: 0, en_pausa: 0 }; renderNotif(); return; }
+  try {
+    notifEstado = await adminRpc('admin_notif_estado');
+  } catch (e) {
+    console.error('Estado de avisos:', e);
+    notifEstado = { error: true };
+  }
+  renderNotif();
+}
+
+function renderNotif() {
+  const pill = document.getElementById('notif-pill');
+  const card = document.getElementById('notif-card');
+  const st = state.isAdmin ? notifEstado : null;
+  const paused = !!(st && !st.error && st.activo === false);
+  if (pill) pill.classList.toggle('show', paused);
+  if (!card) return;
+  if (!st) { card.innerHTML = ''; card.className = 'notif-card'; return; }
+  if (st.error) {
+    card.className = 'notif-card';
+    card.innerHTML = '<div class="notif-ico">⚠️</div><div class="notif-txt"><div class="notif-title">No se pudo leer el estado de los avisos</div>' +
+      '<div class="notif-sub">¿Ya corriste supabase/paso4_pausa_notificaciones.sql?</div></div>' +
+      '<div class="notif-actions"><button class="notif-btn" onclick="loadNotifEstado()">Reintentar</button></div>';
+    return;
+  }
+  if (!paused) {
+    card.className = 'notif-card';
+    card.innerHTML = '<div class="notif-ico">🔔</div><div class="notif-txt"><div class="notif-title">Avisos por correo activos</div>' +
+      '<div class="notif-sub">Cada cambio en turnos y ausencias se avisa por correo a la persona (agrupado, unos minutos después).</div></div>' +
+      '<div class="notif-actions"><button class="notif-btn" onclick="setNotifPausa(true)">🔕 Pausar avisos</button></div>';
+    return;
+  }
+  const desde = st.pausado_desde ? new Date(st.pausado_desde) : null;
+  const desdeTxt = desde ? desde.toLocaleString('es-GT', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '';
+  const n = Number(st.en_pausa || 0);
+  card.className = 'notif-card paused';
+  card.innerHTML = '<div class="notif-ico">🔕</div><div class="notif-txt"><div class="notif-title">Avisos en pausa' + (desdeTxt ? ' desde ' + escHtml(desdeTxt) : '') + '</div>' +
+    '<div class="notif-sub">Puedes ajustar turnos sin que nadie reciba correo. ' +
+    (n ? n + (n === 1 ? ' aviso retenido.' : ' avisos retenidos.') : 'No hay avisos retenidos.') + '</div></div>' +
+    '<div class="notif-actions">' +
+      (n ? '<button class="notif-btn primary" onclick="setNotifPausa(false,false)">Reanudar y enviar</button>' +
+           '<button class="notif-btn" onclick="setNotifPausa(false,true)">Reanudar sin enviar</button>'
+         : '<button class="notif-btn primary" onclick="setNotifPausa(false,false)">Reanudar avisos</button>') +
+    '</div>';
+}
+
+async function setNotifPausa(pausar, descartar) {
+  if (!pausar && descartar && !confirm('Los avisos de los cambios hechos durante la pausa NO se enviarán. ¿Continuar?')) return;
+  document.querySelectorAll('#notif-card .notif-btn').forEach(b => b.disabled = true);
+  if (IS_DEMO) {
+    notifEstado = pausar ? { activo: false, pausado_desde: new Date().toISOString(), retenidos: 0, en_pausa: 0 }
+                         : { activo: true, retenidos: 0, en_pausa: 0 };
+    renderNotif();
+    return;
+  }
+  try {
+    notifEstado = await adminRpc('admin_notif_pausar', { p_pausar: pausar, p_descartar: !!descartar });
+  } catch (e) {
+    console.error('Pausar avisos:', e);
+    alert('No se pudo cambiar el estado de los avisos.');
+  }
+  renderNotif();
 }
 
 async function checkAdminProfilesPass() {
@@ -2005,6 +2093,7 @@ async function checkAdminProfilesPass() {
     }
     sessionStorage.setItem('adminPass', input);
     sessionStorage.setItem('adminAuth', '1');
+    setTimeout(loadNotifEstado, 0);
     state.isAdmin = true;
     updateAdminBadge();
     document.getElementById('admin-profiles-pass').value = '';
@@ -2491,6 +2580,7 @@ async function checkAbsenceAdminPass() {
     }
     sessionStorage.setItem('adminPass', input);
     sessionStorage.setItem('adminAuth', '1');
+    setTimeout(loadNotifEstado, 0);
     state.isAdmin = true;
     updateAdminBadge();
     document.getElementById('abs-admin-prompt').classList.remove('show');
@@ -3037,6 +3127,7 @@ function checkAdminPassword() {
         sessionStorage.setItem('adminPass', input);
         state.isAdmin = true;
         sessionStorage.setItem('adminAuth', '1');
+    setTimeout(loadNotifEstado, 0);
         updateAdminBadge();
         msg.className = 'form-msg success';
         msg.textContent = 'Acceso concedido';
