@@ -247,6 +247,10 @@ function correoAdmin_(items, app) {
         ' Carga el siguiente calendario para que el equipo reciba sus turnos.</div>') +
       '<div style="color:#71717A;font-size:12.5px;margin-top:6px">Al cargarlo, cada persona recibe un solo correo con sus turnos nuevos. ' +
       'Si prefieres que no, pausa los avisos en Admin antes de cargar.</div>'));
+    if ((cal.propuesta || []).length) {
+      bloques.push(propuesta_(cal.propuesta));
+      texto.push(propuestaTexto_(cal.propuesta));
+    }
     texto.push('Calendario por acabar: ' + cuando + ' Quedan ' + quedan + ' domingos programados.');
   }
 
@@ -275,6 +279,36 @@ function correoAdmin_(items, app) {
     html: plantilla_(cal && !sol.length ? 'Hora de cargar turnos 📅' : 'Avisos de administración', bloques.join(''), app),
     texto: texto.join('\n') + '\n\nAbrir la app: ' + app
   };
+}
+
+// Propuesta de los próximos domingos (supabase/paso7_propuesta_turnos.sql)
+function propuestaPorFecha_(items) {
+  var orden = [], por = {};
+  items.forEach(function (i) {
+    if (!por[i.fecha]) { por[i.fecha] = { AM: [], PM: [] }; orden.push(i.fecha); }
+    por[i.fecha][i.turno].push(i);
+  });
+  return orden.map(function (f) { return { fecha: f, AM: por[f].AM, PM: por[f].PM }; });
+}
+function propuesta_(items) {
+  var linea = function (i) {
+    return '<div style="font-size:13px;margin-top:2px">' + esc_(i.rol) + ': ' +
+      (i.nombre ? '<b>' + esc_(i.nombre) + '</b>' : '<b style="color:#B91C1C">sin asignar</b>') +
+      (i.nombre && i.cubre_a ? ' <span style="color:#B45309">(cubre a ' + esc_(i.cubre_a) + ')</span>' : '') + '</div>';
+  };
+  return seccion_('Propuesta para los próximos domingos', 'Todavía no está cargada. Apruébala en la app: Admin → Próximos turnos → Proponer 4 domingos.',
+    propuestaPorFecha_(items).map(function (d) {
+      return fila_('<b>' + esc_(fechaLarga_(d.fecha)) + '</b>' +
+        '<div style="margin-top:8px">' + chip_('AM') + '</div>' + d.AM.map(linea).join('') +
+        '<div style="margin-top:8px">' + chip_('PM') + '</div>' + d.PM.map(linea).join(''));
+    }).join(''));
+}
+function propuestaTexto_(items) {
+  return 'Propuesta (sin cargar todavía):\n' + propuestaPorFecha_(items).map(function (d) {
+    return fechaLarga_(d.fecha) + '\n' + ['AM', 'PM'].map(function (t) {
+      return '  ' + t + ': ' + d[t].map(function (i) { return (i.nombre || 'sin asignar') + ' (' + i.rol + ')'; }).join(', ');
+    }).join('\n');
+  }).join('\n');
 }
 
 function correoBienvenida_(nombre, b, app) {

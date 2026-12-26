@@ -646,6 +646,12 @@
   .notif-btn { border:1px solid var(--border); background:white; border-radius:10px; padding:8px 12px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; color:inherit; }
   .notif-btn.primary { background:#059669; border-color:#059669; color:white; }
   .notif-btn:disabled { opacity:.5; cursor:default; }
+  .prop-lista { flex-basis:100%; display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:10px; }
+  .prop-dia { border:1px solid var(--border); border-radius:12px; padding:10px 12px; font-size:13px; }
+  .prop-dia b { display:block; margin-bottom:4px; }
+  .prop-turno { font-weight:700; margin-top:8px; }
+  .prop-falta { color:#B91C1C; font-weight:600; }
+  .prop-cubre { color:#B45309; font-size:12px; }
   .notif-pill { position:fixed; top:68px; left:50%; transform:translateX(-50%); z-index:150; white-space:nowrap; background:#F59E0B; color:white; border:none; border-radius:999px; padding:8px 14px; font-size:12.5px; font-weight:700; cursor:pointer; box-shadow:0 8px 20px -8px rgba(180,83,9,.6); font-family:inherit; display:none; }
   .notif-pill.show { display:block; }
   body:has(#view-admin.active) .notif-pill { display:none; }
@@ -1132,6 +1138,7 @@
     </div>
     <div id="admin-profiles-content" style="display:none;">
       <div id="notif-card" class="notif-card"></div>
+      <div id="propuesta-card" class="notif-card"></div>
       <div class="section-title">Colaboradores y registro <span style="font-weight:400;color:var(--ink-muted);font-size:12px;">— email + fecha de nacimiento</span></div>
       <div id="admin-profiles-list"></div>
     </div>
@@ -1999,6 +2006,7 @@ async function renderAdmin() {
   lock.style.display = 'none';
   content.style.display = 'block';
   loadNotifEstado();
+  renderPropuesta();
   try { await loadAdminProfiles(); } catch (e) { console.error('Error cargando perfiles:', e); if (!state.isAdmin) { renderAdmin(); return; } }
   renderAdminProfiles();
 }
@@ -2070,6 +2078,76 @@ async function setNotifPausa(pausar, descartar) {
     alert('No se pudo cambiar el estado de los avisos.');
   }
   renderNotif();
+}
+
+// ---------- Propuesta automática de turnos (supabase/paso7_propuesta_turnos.sql) ----------
+let propuesta = null;
+
+function ultimoDomingoConTurnos() {
+  return state.shifts.filter(s => s.collabId !== '11' && new Date(s.date + 'T12:00:00').getDay() === 0)
+    .map(s => s.date).sort().pop() || '';
+}
+
+function fechaPropuesta(f) {
+  const d = new Date(f + 'T12:00:00');
+  return `Domingo ${d.getDate()} de ${MONTHS[d.getMonth()].toLowerCase()}`;
+}
+
+function renderPropuesta(msg) {
+  const card = document.getElementById('propuesta-card');
+  if (!card) return;
+  if (!state.isAdmin) { card.innerHTML = ''; return; }
+  const ult = ultimoDomingoConTurnos();
+  const sub = msg || (ult >= todayStr() ? 'Hay turnos cargados hasta el ' + fechaPropuesta(ult).toLowerCase() + '.' : 'Ya no hay turnos cargados.');
+  let html = '<div class="notif-ico">📅</div><div class="notif-txt"><div class="notif-title">Próximos turnos</div>' +
+    '<div class="notif-sub">' + escHtml(sub) + '</div></div><div class="notif-actions">';
+  if (!propuesta) {
+    card.innerHTML = html + '<button class="notif-btn primary" onclick="cargarPropuesta()">Proponer 4 domingos</button></div>';
+    return;
+  }
+  html += '<button class="notif-btn primary" onclick="aplicarPropuesta()">Cargar estos turnos</button>' +
+    '<button class="notif-btn" onclick="propuesta=null;renderPropuesta()">Descartar</button></div><div class="prop-lista">';
+  [...new Set(propuesta.map(i => i.fecha))].forEach(f => {
+    html += '<div class="prop-dia"><b>' + escHtml(fechaPropuesta(f)) + '</b>';
+    ['AM', 'PM'].forEach(t => {
+      html += '<div class="prop-turno">' + t + '</div>';
+      propuesta.filter(i => i.fecha === f && i.turno === t).forEach(i => {
+        html += '<div>' + escHtml(i.rol) + ': ' +
+          (i.nombre ? escHtml(i.nombre) : '<span class="prop-falta">sin asignar</span>') +
+          (i.nombre && i.cubre_a ? ' <span class="prop-cubre">cubre a ' + escHtml(i.cubre_a) + '</span>' : '') + '</div>';
+      });
+    });
+    html += '</div>';
+  });
+  card.innerHTML = html + '</div>';
+}
+
+async function cargarPropuesta() {
+  if (IS_DEMO) { renderPropuesta('La propuesta no está disponible en modo demo.'); return; }
+  document.querySelectorAll('#propuesta-card .notif-btn').forEach(b => b.disabled = true);
+  try {
+    propuesta = await adminRpc('admin_propuesta_turnos', { p_semanas: 4 });
+    renderPropuesta('Revisa la propuesta. Todavía no se ha cargado nada.');
+  } catch (e) {
+    console.error('Propuesta de turnos:', e);
+    renderPropuesta('No se pudo preparar la propuesta. Intenta de nuevo.');
+  }
+}
+
+async function aplicarPropuesta() {
+  if (!propuesta || !confirm('Se cargarán estos turnos y cada persona recibirá un correo (si los avisos no están en pausa). ¿Continuar?')) return;
+  document.querySelectorAll('#propuesta-card .notif-btn').forEach(b => b.disabled = true);
+  try {
+    const filas = await adminRpc('admin_aplicar_propuesta', { p_items: propuesta }) || [];
+    filas.forEach(t => state.shifts.push({
+      id: String(t.id), date: t.fecha, turno: t.turno, collabId: String(t.colaborador_id), rol: t.rol || '', notas: t.notas || '',
+    }));
+    propuesta = null;
+    renderPropuesta(filas.length ? 'Listo: se cargaron ' + filas.length + ' turnos.' : 'No se cargó nada: esos domingos ya tenían turnos.');
+  } catch (e) {
+    console.error('Cargar propuesta:', e);
+    renderPropuesta('No se pudieron cargar los turnos. Intenta de nuevo.');
+  }
 }
 
 async function checkAdminProfilesPass() {
