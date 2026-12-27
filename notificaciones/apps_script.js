@@ -231,6 +231,7 @@ function correoAdmin_(items, app) {
   var sol = items.filter(function (i) { return i.tipo === 'ausencia_solicitada'; });
   var cal = items.filter(function (i) { return i.tipo === 'calendario_por_acabar'; }).pop();
   var bloques = [], texto = [];
+  var conProp = !!(cal && (cal.propuesta || []).length);
 
   if (cal) {
     var vacio = !cal.ultima_fecha;
@@ -276,8 +277,9 @@ function correoAdmin_(items, app) {
   }
   return {
     asunto: asunto,
-    html: plantilla_(cal && !sol.length ? 'Hora de cargar turnos 📅' : 'Avisos de administración', bloques.join(''), app),
-    texto: texto.join('\n') + '\n\nAbrir la app: ' + app
+    html: plantilla_(cal && !sol.length ? 'Hora de cargar turnos 📅' : 'Avisos de administración', bloques.join(''),
+      conProp ? app + (app.indexOf('?') < 0 ? '?' : '&') + 'admin=propuesta' : app, conProp ? 'Revisar propuesta' : ''),
+    texto: texto.join('\n') + '\n\n' + (conProp ? 'Revisar propuesta: ' + app + (app.indexOf('?') < 0 ? '?' : '&') + 'admin=propuesta' : 'Abrir la app: ' + app)
   };
 }
 
@@ -296,7 +298,7 @@ function propuesta_(items) {
       (i.nombre ? '<b>' + esc_(i.nombre) + '</b>' : '<b style="color:#B91C1C">sin asignar</b>') +
       (i.nombre && i.cubre_a ? ' <span style="color:#B45309">(cubre a ' + esc_(i.cubre_a) + ')</span>' : '') + '</div>';
   };
-  return seccion_('Propuesta para los próximos domingos', 'Todavía no está cargada. Apruébala en la app: Admin → Próximos turnos → Proponer 4 domingos.',
+  return seccion_('Propuesta para los próximos domingos', 'Todavía no está cargada. Toca “Revisar propuesta” para cambiar lo que necesites y aprobarla.',
     propuestaPorFecha_(items).map(function (d) {
       return fila_('<b>' + esc_(fechaLarga_(d.fecha)) + '</b>' +
         '<div style="margin-top:8px">' + chip_('AM') + '</div>' + d.AM.map(linea).join('') +
@@ -354,7 +356,7 @@ function correoBienvenida_(nombre, b, app) {
 // ------------------------------------------------------------
 //  Piezas HTML (estilos en línea para que se vean en Gmail)
 // ------------------------------------------------------------
-function plantilla_(titulo, cuerpo, app) {
+function plantilla_(titulo, cuerpo, app, boton) {
   return '<div style="background:#F4F4F5;padding:24px 12px;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#18181B">' +
     '<div style="max-width:520px;margin:0 auto;background:#FFFFFF;border-radius:20px;overflow:hidden;box-shadow:0 10px 30px -12px rgba(0,0,0,.18)">' +
       '<div style="background:#059669;background-image:linear-gradient(135deg,#34D399 0%,#059669 45%,#4F46E5 100%);padding:28px 24px;color:#FFFFFF">' +
@@ -363,7 +365,7 @@ function plantilla_(titulo, cuerpo, app) {
       '</div>' +
       '<div style="padding:8px 24px 24px">' + cuerpo +
         '<div style="text-align:center;margin-top:24px">' +
-          '<a href="' + esc_(app) + '" style="display:inline-block;background:#059669;background-image:linear-gradient(180deg,#34D399,#059669);color:#FFFFFF;text-decoration:none;font-weight:600;padding:12px 22px;border-radius:12px">Abrir la app de turnos</a>' +
+          '<a href="' + esc_(app) + '" style="display:inline-block;background:#059669;background-image:linear-gradient(180deg,#34D399,#059669);color:#FFFFFF;text-decoration:none;font-weight:600;padding:12px 22px;border-radius:12px">' + esc_(boton || 'Abrir la app de turnos') + '</a>' +
         '</div>' +
       '</div>' +
     '</div>' +

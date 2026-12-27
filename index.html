@@ -665,7 +665,13 @@
   .prop-dia { border:1px solid var(--border); border-radius:12px; padding:10px 12px; font-size:13px; }
   .prop-dia b { display:block; margin-bottom:4px; }
   .prop-turno { font-weight:700; margin-top:8px; }
-  .prop-falta { color:#B91C1C; font-weight:600; }
+  .prop-cab { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .prop-dia .prop-cab b { margin:0; font-size:14px; }
+  .prop-quitar { border:none; background:none; color:#B91C1C; font:inherit; font-size:12.5px; cursor:pointer; padding:6px 0; }
+  .prop-fila { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.25fr); gap:8px; align-items:center; margin-top:6px; }
+  .prop-fila select { width:100%; font:inherit; font-size:16px; padding:7px 8px; border:1px solid var(--border); border-radius:10px; background:white; color:inherit; }
+  .prop-fila select.vacio { border-color:#F87171; color:#B91C1C; }
+  .prop-aviso { color:#B45309; font-size:12.5px; margin-top:6px; }
   .prop-cubre { color:#B45309; font-size:12px; }
   .notif-pill { position:fixed; top:68px; left:50%; transform:translateX(-50%); z-index:150; white-space:nowrap; background:#F59E0B; color:white; border:none; border-radius:999px; padding:8px 14px; font-size:12.5px; font-weight:700; cursor:pointer; box-shadow:0 8px 20px -8px rgba(180,83,9,.6); font-family:inherit; display:none; }
   .notif-pill.show { display:block; }
@@ -1409,6 +1415,7 @@ async function init() {
   populateMySelect();
   render();
   checkUrlParams();
+  if (abrirPropuesta) switchView('admin');
   checkVolunteerModal();
   if (state.isAdmin) loadNotifEstado();
 }
@@ -1837,6 +1844,10 @@ async function renderAdmin() {
   content.style.display = 'block';
   loadNotifEstado();
   renderPropuesta();
+  if (abrirPropuesta) {
+    abrirPropuesta = false;
+    cargarPropuesta().then(() => document.getElementById('propuesta-card').scrollIntoView({ block: 'start' }));
+  }
   try { await loadAdminProfiles(); } catch (e) { console.error('Error cargando perfiles:', e); if (!state.isAdmin) { renderAdmin(); return; } }
   renderAdminProfiles();
 }
@@ -1923,6 +1934,9 @@ function fechaPropuesta(f) {
   return `Domingo ${d.getDate()} de ${MONTHS[d.getMonth()].toLowerCase()}`;
 }
 
+// ?admin=propuesta (botón del correo): abre Admin y prepara la propuesta al entrar.
+let abrirPropuesta = new URLSearchParams(location.search).get('admin') === 'propuesta';
+
 function renderPropuesta(msg) {
   const card = document.getElementById('propuesta-card');
   if (!card) return;
@@ -1938,18 +1952,78 @@ function renderPropuesta(msg) {
   html += '<button class="notif-btn primary" onclick="aplicarPropuesta()">Cargar estos turnos</button>' +
     '<button class="notif-btn" onclick="propuesta=null;renderPropuesta()">Descartar</button></div><div class="prop-lista">';
   [...new Set(propuesta.map(i => i.fecha))].forEach(f => {
-    html += '<div class="prop-dia"><b>' + escHtml(fechaPropuesta(f)) + '</b>';
+    html += '<div class="prop-dia"><div class="prop-cab"><b>' + escHtml(fechaPropuesta(f)) + '</b>' +
+      '<button class="prop-quitar" onclick="quitarDomingoPropuesta(\'' + escHtml(f) + '\')">Quitar domingo</button></div>';
     ['AM', 'PM'].forEach(t => {
       html += '<div class="prop-turno">' + t + '</div>';
-      propuesta.filter(i => i.fecha === f && i.turno === t).forEach(i => {
-        html += '<div>' + escHtml(i.rol) + ': ' +
-          (i.nombre ? escHtml(i.nombre) : '<span class="prop-falta">sin asignar</span>') +
-          (i.nombre && i.cubre_a ? ' <span class="prop-cubre">cubre a ' + escHtml(i.cubre_a) + '</span>' : '') + '</div>';
+      propuesta.forEach((i, n) => {
+        if (i.fecha !== f || i.turno !== t) return;
+        const actual = String(i.colaborador_id || '');
+        html += '<label class="prop-fila"><span>' + escHtml(i.rol) +
+          (actual && i.cubre_a ? '<br><span class="prop-cubre">cubre a ' + escHtml(i.cubre_a) + '</span>' : '') + '</span>' +
+          '<select class="' + (actual ? '' : 'vacio') + '" onchange="cambiarPropuesta(' + n + ', this.value)">' +
+          '<option value="">Sin asignar</option>' +
+          state.collaborators.filter(c => c.id !== '11').map(c => '<option value="' + escHtml(c.id) + '"' + (c.id === actual ? ' selected' : '') + '>' +
+            escHtml(c.name) + (ausenteEn(c.id, f, t) ? ' (ausente)' : '') + '</option>').join('') +
+          '</select></label>';
       });
+      avisosPropuesta(f, t).forEach(a => { html += '<div class="prop-aviso">⚠️ ' + escHtml(a) + '</div>'; });
     });
     html += '</div>';
   });
   card.innerHTML = html + '</div>';
+}
+
+function ausenteEn(collabId, fecha, turno) {
+  return state.ausencias.some(a => a.collabId === String(collabId) && a.date === fecha &&
+    (a.turno === 'Ambos' || a.turno === turno) && !/^rechazad/i.test(a.estado || ''));
+}
+
+// Avisa, pero no bloquea: la decisión final es del admin.
+function avisosPropuesta(fecha, turno) {
+  const items = propuesta.filter(i => i.fecha === fecha && i.turno === turno);
+  const nombre = id => (getCollab(id) || {}).name || 'Alguien';
+  const ids = items.filter(i => i.colaborador_id).map(i => String(i.colaborador_id));
+  const avisos = [];
+  [...new Set(ids)].forEach(id => {
+    if (ausenteEn(id, fecha, turno)) avisos.push(nombre(id) + ' tiene ausencia ese día.');
+    if (ids.filter(x => x === id).length > 1) avisos.push(nombre(id) + ' está dos veces en este servicio.');
+  });
+  if (turno === 'AM' && !items.some(i => /^Voz Bilingüe/.test(i.rol) && BILINGUES.includes(String(i.colaborador_id)))) {
+    avisos.push('Falta voz lead bilingüe (Will, Raquel o Herdy).');
+  }
+  return avisos;
+}
+
+const BILINGUES = ['1', '9', '5'];
+
+function cambiarPropuesta(n, id) {
+  const i = propuesta[n];
+  if (!i) return;
+  i.colaborador_id = id ? Number(id) : null;
+  i.nombre = id ? (getCollab(id) || {}).name || '' : null;
+  i.cubre_a = null;
+  // Will canta y toca; con otra persona de voz bilingüe hace falta guitarrista.
+  if (/^Voz Bilingüe/.test(i.rol) && id) {
+    const g = propuesta.findIndex(x => x.fecha === i.fecha && x.turno === i.turno && x.rol === 'Guitarra');
+    if (id === '1') {
+      if (g < 0) i.rol = 'Voz Bilingüe, Guitarra';
+      else if (!propuesta[g].colaborador_id) { propuesta.splice(g, 1); i.rol = 'Voz Bilingüe, Guitarra'; }
+    } else {
+      i.rol = 'Voz Bilingüe';
+      if (g < 0) {
+        const apoyo = propuesta.findIndex(x => x.fecha === i.fecha && x.turno === i.turno && x.rol === 'Voz de Apoyo');
+        propuesta.splice((apoyo < 0 ? n : apoyo) + 1, 0, { fecha: i.fecha, turno: i.turno, rol: 'Guitarra', colaborador_id: null, nombre: null, cubre_a: null });
+      }
+    }
+  }
+  renderPropuesta('Cambios sin cargar. Cuando esté lista, toca "Cargar estos turnos".');
+}
+
+function quitarDomingoPropuesta(fecha) {
+  propuesta = propuesta.filter(i => i.fecha !== fecha);
+  if (!propuesta.length) propuesta = null;
+  renderPropuesta(propuesta ? 'Quitaste el ' + fechaPropuesta(fecha).toLowerCase() + '.' : '');
 }
 
 async function cargarPropuesta() {
@@ -1957,7 +2031,7 @@ async function cargarPropuesta() {
   document.querySelectorAll('#propuesta-card .notif-btn').forEach(b => b.disabled = true);
   try {
     propuesta = await adminRpc('admin_propuesta_turnos', { p_semanas: 4 });
-    renderPropuesta('Revisa la propuesta. Todavía no se ha cargado nada.');
+    renderPropuesta('Revisa y cambia lo que necesites. Todavía no se ha cargado nada.');
   } catch (e) {
     console.error('Propuesta de turnos:', e);
     renderPropuesta('No se pudo preparar la propuesta. Intenta de nuevo.');
@@ -1965,7 +2039,13 @@ async function cargarPropuesta() {
 }
 
 async function aplicarPropuesta() {
-  if (!propuesta || !confirm('Se cargarán estos turnos y cada persona recibirá un correo (si los avisos no están en pausa). ¿Continuar?')) return;
+  if (!propuesta) return;
+  const vacios = propuesta.filter(i => !i.colaborador_id).length;
+  const avisos = [...new Set(propuesta.map(i => i.fecha + '|' + i.turno))]
+    .reduce((n, k) => n + avisosPropuesta(...k.split('|')).length, 0);
+  const pend = [vacios && vacios + (vacios === 1 ? ' puesto sin asignar' : ' puestos sin asignar'),
+    avisos && avisos + (avisos === 1 ? ' advertencia' : ' advertencias')].filter(Boolean).join(' y ');
+  if (!confirm((pend ? 'Ojo: hay ' + pend + '.\n\n' : '') + 'Se cargarán estos turnos y cada persona recibirá un correo (si los avisos no están en pausa). ¿Continuar?')) return;
   document.querySelectorAll('#propuesta-card .notif-btn').forEach(b => b.disabled = true);
   try {
     const filas = await adminRpc('admin_aplicar_propuesta', { p_items: propuesta }) || [];
